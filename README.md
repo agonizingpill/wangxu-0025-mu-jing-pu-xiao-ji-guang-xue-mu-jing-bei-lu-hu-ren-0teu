@@ -34,11 +34,30 @@ docker compose exec -T backend python -m scripts.seed_demo
 
 读取 `GET /optical-inventory`、`GET /grid-scans/{code}`。运营人员用 `POST /optical-pairs` 创建申请，在子路由 `/curve-jobs` 提交计算并轮询 `GET /jobs/{id}`。管理员在 `/certificates` 签认，运营人员随后在 `/loan-kits` 封箱。 `GET /optical-pairs/{code}` 返回交接案卷。
 
+## 还箱认号
+
+同规格目镜还箱时若标签脱落，按盒位现场读值拟合的倍率曲线，对照候选目镜在同片标准上的历次扫描曲线认号。运营人员 `POST /return-batches` 一次性提交标准片、同口径候选编号和各盒位读数，开批即出结论；`GET /return-batches/{code}` 查看每个盒位的认领编号、命中扫描号、距离与理由。
+
+- 盒位与候选都用同一套二阶 Chebyshev 口径，在五个公共半径上比较局部倍率，距离取五点倍率差的均方根。
+- 全局用匈牙利算法做一对一指派，从结构上保证**同箱一个编号最多认领一个盒位**；候选有多条历史扫描时取距盒位最近的一条。
+- 曲线接近时宁转人工：盒位自身拟合残差超 0.08 倍（`unstable_box_fit`）、最近距离超 0.08 倍（`no_curve_within_tolerance`）、或与未占用次选编号的余量不足 0.03 倍（`curves_too_close_to_distinguish`）都置 `review` 待核，绝不硬认。
+- 晚到的验号走 `POST /return-batches/{code}/verifications`，按盒位照片上的刻号坐实，余下盒位在剔除该编号后重新匹配；已有照片坐实且无冲突的盒位照旧。
+- 两校同时提交照片把同一编号认到两个盒位时，这两盒都转 `review`（`duplicate_photo_serial_conflict`），其他有照片坐实的盒位不受影响。
+
+| 方法与路径 | 角色 | 作用 |
+|---|---|---|
+| `GET /return-batches` | 登录用户 | 还箱批次及认领/待核计数 |
+| `POST /return-batches` | operator/admin | 开批并立即曲线认号 |
+| `GET /return-batches/{code}` | 登录用户 | 盒位结论、距离、命中扫描与照片坐实字段 |
+| `POST /return-batches/{code}/rematch` | operator/admin | 数据修正后重跑一对一匹配 |
+| `POST /return-batches/{code}/verifications` | operator/admin | 录入盒位照片刻号并触发重匹配 |
+
 | 组件 | 职责 |
 |---|---|
 | Python 3.12 / FastAPI | 计量导入、角色和校际交接 |
 | NumPy | Chebyshev 正交拟合和误差计算 |
-| PostgreSQL | 仪器、刻线片、读数及证书 |
+| SciPy | 还箱认号的匈牙利一对一指派 |
+| PostgreSQL | 仪器、刻线片、读数、证书及还箱认号 |
 | Redis | worker 心跳 |
 | Nginx | API 网关 |
 | Docker Compose | 五组件启动与健康检查 |
@@ -49,7 +68,9 @@ docker compose exec -T backend python -m scripts.seed_demo
 
 按有效输出间距除以标准片证书间距得到局部倍率。将半径由标记百分数换成 [0,1]，在该定义域内为每件器材拟合二阶 Chebyshev 多项式。用五个共同位置评估相对标称倍率的差距，并记录各半径处的曲线偏离、每件器材拟合误差和输入 SHA-256。两校最大差距大于标称倍率的 1.2%、最大标称偏移大于 2%、或拟合均方根误差大于 0.08 倍均持有待复检。证书签发还要求半径 0.5 的独立核对。
 
-`backend/domain/` 包含器材、刻线读数、互认、借用。`backend/migrations/` 存相关 SQL。孔径和套筒枚举位于 `domain/contracts.py`，数据库约束见迁移 010。拟合与装箱规则在 `response_curve.py`、`optical_comparison.py`、`loan_kits.py`。MIT License，见 [LICENSE](LICENSE)。
+还箱认号复用同一 Chebyshev 模型：盒位读数与候选历次扫描都在五个公共半径上取局部倍率，以五点 RMS 距离为代价，经 SciPy `linear_sum_assignment` 做全局一对一指派。认号阈值与待核理由集中在 `domain/return_matching.py`，落库、照片刻号坐实和重匹配在 `domain/return_claims.py`，表结构见迁移 040。纯匹配口径与存储编排分别由 `backend/tests/` 下两个测试覆盖，可在无数据库环境用 `python -I tests/test_return_matching.py` 直接运行。
+
+`backend/domain/` 包含器材、刻线读数、互认、借用与还箱认号。`backend/migrations/` 存相关 SQL。孔径和套筒枚举位于 `domain/contracts.py`，数据库约束见迁移 010。拟合与装箱规则在 `response_curve.py`、`optical_comparison.py`、`loan_kits.py`，还箱认号在 `return_matching.py`、`return_claims.py`。MIT License，见 [LICENSE](LICENSE)。
 
 ## 目录结构
 

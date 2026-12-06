@@ -89,3 +89,39 @@ class KitInput(Input):
     crate_seal: Code
     observed_aperture_hundredths: Aperture
     observed_serial: Code
+
+
+class ReturnBoxInput(Input):
+    slot: Code
+    readings: list[Reading] = Field(min_length=5, max_length=40)
+
+
+class ReturnBatchInput(Input):
+    code: Code
+    slide: Code
+    aperture_hundredths: Aperture
+    nominal_x: float = Field(ge=2, le=90, multiple_of=.1)
+    sleeve_family: Sleeve
+    opened_on: date
+    candidates: list[Code] = Field(min_length=1, max_length=100)
+    boxes: list[ReturnBoxInput] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def distinct_slots_and_candidates(self):
+        slots = [box.slot for box in self.boxes]
+        if len(set(slots)) != len(slots):
+            raise ValueError("Each crate slot must be unique within the batch")
+        if len(set(self.candidates)) != len(self.candidates):
+            raise ValueError("Each candidate eyepiece may be listed once")
+        for box in self.boxes:
+            positions = {point.radius_hundredths for point in box.readings}
+            if len(positions) != len(box.readings) or min(positions) > 20 or max(positions) < 80:
+                raise ValueError("Box evidence must contain distinct positions covering radii 0.2 through 0.8")
+        return self
+
+
+class VerificationInput(Input):
+    slot: Code
+    eyepiece: Code
+    school: Code
+    photo_ref: Code
